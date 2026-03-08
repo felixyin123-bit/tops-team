@@ -70,12 +70,12 @@
             ChevronDown, NotebookPen, Lightbulb, AlertCircle, CheckCircle2, 
             Quote, History, LayoutGrid, DollarSign, FileText, Rocket, Zap, Gem, Check,
             Settings, Database, UserPlus, Handshake, CalendarCheck, Briefcase, UserCheck,
-            Menu, X, LogOut, RefreshCw, Image as ImageIcon
+            Menu, X, LogOut, RefreshCw, Image as ImageIcon, Upload
         } from 'https://esm.sh/lucide-react@0.344.0';
 
         // Import Firebase V9 from ESM
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
-        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+        import { getAuth, signInAnonymously, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
         import { getFirestore, collection, doc, setDoc, onSnapshot, deleteDoc, updateDoc, query, increment } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 
         // --- Constants ---
@@ -116,6 +116,43 @@
         };
         const generateId = () => Date.now().toString(36) + Math.random().toString(36).substring(2);
 
+        // Resize Image Helper (壓縮圖片以避免超過資料庫大小限制)
+        const resizeImage = (file, isLogo) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = (e) => {
+                    const img = new Image();
+                    img.src = e.target.result;
+                    img.onload = () => {
+                        let { width, height } = img;
+                        const maxWidth = isLogo ? 600 : 1920;
+                        const maxHeight = isLogo ? 600 : 1080;
+                        
+                        if (width > maxWidth || height > maxHeight) {
+                            const ratio = Math.min(maxWidth / width, maxHeight / height);
+                            width = Math.round(width * ratio);
+                            height = Math.round(height * ratio);
+                        }
+                        
+                        const canvas = document.createElement('canvas');
+                        canvas.width = width;
+                        canvas.height = height;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, width, height);
+                        
+                        // Logo 建議保留 PNG 透明度，背景使用 JPEG 壓縮節省空間
+                        const mimeType = isLogo ? 'image/png' : 'image/jpeg';
+                        const quality = isLogo ? undefined : 0.6;
+                        
+                        resolve(canvas.toDataURL(mimeType, quality));
+                    };
+                    img.onerror = reject;
+                };
+                reader.onerror = reject;
+            });
+        };
+
         // --- Main Component ---
         function App() {
             // Firebase State
@@ -123,9 +160,8 @@
             const [fbAuth, setFbAuth] = useState(null);
             const [fbDb, setFbDb] = useState(null);
             const [isConfigured, setIsConfigured] = useState(false);
-            const [configString, setConfigString] = useState('');
             const [isSetupOpen, setIsSetupOpen] = useState(false);
-            const [appId, setAppId] = useState('rich-fam-default');
+            const [appId, setAppId] = useState('tops-team-default');
 
             // App State
             const [user, setUser] = useState(null);
@@ -133,11 +169,17 @@
             const [activities, setActivities] = useState({});
             const [reflections, setReflections] = useState({});
             const [currentUser, setCurrentUser] = useState(null);
+            
+            // Admin State
             const [isAdmin, setIsAdmin] = useState(false);
+            const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+            const [passwordInput, setPasswordInput] = useState('');
             
             // App Appearance Settings
             const [appSettings, setAppSettings] = useState({ logoUrl: '', bgUrl: '' });
             const [settingsForm, setSettingsForm] = useState({ logoUrl: '', bgUrl: '' });
+            const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+            const [isUploadingBg, setIsUploadingBg] = useState(false);
             
             const [activeTab, setActiveTab] = useState('dashboard');
             const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth());
@@ -158,7 +200,7 @@
             // --- Initialization ---
             useEffect(() => {
                 const initSystem = async () => {
-                    // 將你提供的 Firebase Config 直接寫死在系統中
+                    // 使用用戶指定的 Firebase Config
                     const config = {
                         apiKey: "AIzaSyCzmWFLMNI4XM1y0RKBCyIiHnKt2HcuHdU",
                         authDomain: "felix-client-dara-base.firebaseapp.com",
@@ -168,9 +210,7 @@
                         appId: "1:883377360806:web:b0d64f27b4277dd6628967",
                         measurementId: "G-JTY51D1LEP"
                     };
-                    // 設定專屬的 appId 來存放資料
-                    setAppId('tops-team-default');
-
+                    
                     if (config) {
                         try {
                             const app = initializeApp(config);
@@ -178,18 +218,15 @@
                             const db = getFirestore(app);
                             setFbApp(app); setFbAuth(auth); setFbDb(db); setIsConfigured(true);
                             
-                            // 由於是外部自訂的 Firebase 專案，因此強制使用匿名登入
+                            // 強制使用匿名登入
                             await signInAnonymously(auth);
                             
                             document.getElementById('loader').style.display = 'none';
                         } catch (e) {
                             console.error("Init Error", e);
-                            setIsSetupOpen(true);
+                            alert("系統初始化失敗，請檢查網路或控制台。");
                             document.getElementById('loader').style.display = 'none';
                         }
-                    } else {
-                        setIsSetupOpen(true);
-                        document.getElementById('loader').style.display = 'none';
                     }
                 };
                 initSystem();
@@ -242,19 +279,6 @@
                 }
             }, [currentUser, selectedMonth, selectedWeek, reflections]);
 
-            // Config Handlers
-            const handleConfigSave = () => {
-                if (!configString.trim()) { alert("請貼上 Firebase Config"); return; }
-                try {
-                    let config;
-                    try { config = new Function('return ' + configString)(); } catch (e) { config = JSON.parse(configString); }
-                    if (!config.apiKey || !config.projectId) { alert("設定格式不正確"); return; }
-                    localStorage.setItem('rich_fam_firebase_config', JSON.stringify(config));
-                    window.location.reload();
-                } catch (e) { alert("無法解析設定: " + e.message); }
-            };
-            const handleResetConfig = () => { if(confirm("確定要重置連線設定嗎？")) { localStorage.removeItem('rich_fam_firebase_config'); window.location.reload(); } };
-
             // Logic Helpers
             const getWeeklyData = (uid, m, w) => activities[getDocId(uid, m, w)] || {};
             const getEffectiveTargetScore = (uid, m, w) => {
@@ -287,6 +311,49 @@
             // Actions
             const checkDb = () => { if (!fbDb || !user) { alert("尚未連接資料庫。"); return false; } return true; };
             
+            // 密碼解鎖處理
+            const handleAdminToggle = () => {
+                if (isAdmin) {
+                    setIsAdmin(false);
+                    if (activeTab === 'manager') setActiveTab('dashboard');
+                } else {
+                    setPasswordInput('');
+                    setIsPasswordModalOpen(true);
+                }
+            };
+
+            const verifyPassword = () => {
+                if (passwordInput === '8888') {
+                    setIsAdmin(true);
+                    setIsPasswordModalOpen(false);
+                    setPasswordInput('');
+                } else {
+                    alert('密碼錯誤 (Incorrect Password)');
+                    setPasswordInput('');
+                }
+            };
+            
+            // 處理圖片上傳
+            const handleImageUpload = async (e, type) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                
+                const isLogo = type === 'logo';
+                if (isLogo) setIsUploadingLogo(true);
+                else setIsUploadingBg(true);
+                
+                try {
+                    const base64Str = await resizeImage(file, isLogo);
+                    setSettingsForm(prev => ({ ...prev, [isLogo ? 'logoUrl' : 'bgUrl']: base64Str }));
+                } catch (error) {
+                    alert('處理圖片失敗，請重試！');
+                } finally {
+                    if (isLogo) setIsUploadingLogo(false);
+                    else setIsUploadingBg(false);
+                    e.target.value = ''; // Reset input
+                }
+            };
+
             const saveSettings = async () => {
                 if(!checkDb()) return;
                 try {
@@ -638,23 +705,50 @@
                   <div className="space-y-6 animate-in slide-in-from-bottom duration-300 pb-24">
                     <div className="flex justify-between items-center mb-2"><h2 className="text-2xl font-black text-slate-800">管理後台</h2></div>
                     
-                    {/* 新增的外觀設定區塊 */}
+                    {/* 新增的外觀設定區塊 - 支援檔案上傳 */}
                     <div className="glass-panel rounded-3xl p-6 mb-8 border-l-4 border-brand-purple">
                         <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><ImageIcon className="text-brand-purple"/> 系統外觀設定 (Appearance)</h3>
                         <div className="grid gap-4 md:grid-cols-2">
-                            <div>
-                                <label className="text-xs font-bold text-slate-500 mb-1 block">Logo 圖片連結 (Logo URL)</label>
-                                <input className="w-full bg-slate-50 border-none rounded-xl p-3 text-sm font-medium focus:ring-2 focus:ring-brand-purple" placeholder="https://..." value={settingsForm.logoUrl || ''} onChange={e=>setSettingsForm({...settingsForm, logoUrl: e.target.value})}/>
-                                <p className="text-[10px] text-slate-400 mt-1">建議使用透明背景的 PNG 圖片</p>
+                            {/* Logo 上傳 */}
+                            <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
+                                <label className="text-xs font-bold text-slate-500 mb-2 block flex justify-between">
+                                    <span>Logo 圖片</span>
+                                    {isUploadingLogo && <span className="text-brand-purple animate-pulse">處理中...</span>}
+                                </label>
+                                <div className="flex items-center gap-3">
+                                    {settingsForm.logoUrl && <img src={settingsForm.logoUrl} className="h-10 w-10 object-contain rounded-lg bg-white p-1 border border-slate-200" alt="Logo Preview"/>}
+                                    <div className="flex-1">
+                                        <input type="file" id="logoUpload" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, 'logo')} />
+                                        <label htmlFor="logoUpload" className="cursor-pointer w-full bg-white border border-slate-200 hover:border-brand-purple text-slate-700 px-3 py-2 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all">
+                                            <Upload size={16}/> {settingsForm.logoUrl ? '更換圖片' : '從相簿/電腦上傳'}
+                                        </label>
+                                    </div>
+                                    {settingsForm.logoUrl && <button onClick={()=>setSettingsForm({...settingsForm, logoUrl: ''})} className="text-slate-400 hover:text-red-500 p-2"><Trash2 size={16}/></button>}
+                                </div>
+                                <p className="text-[10px] text-slate-400 mt-2">建議使用透明背景圖片，會自動壓縮優化</p>
                             </div>
-                            <div>
-                                <label className="text-xs font-bold text-slate-500 mb-1 block">背景圖案連結 (Background URL)</label>
-                                <input className="w-full bg-slate-50 border-none rounded-xl p-3 text-sm font-medium focus:ring-2 focus:ring-brand-purple" placeholder="https://..." value={settingsForm.bgUrl || ''} onChange={e=>setSettingsForm({...settingsForm, bgUrl: e.target.value})}/>
-                                <p className="text-[10px] text-slate-400 mt-1">將顯示於系統背景，會自動調整透明度以確保文字清晰</p>
+                            
+                            {/* 背景 上傳 */}
+                            <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
+                                <label className="text-xs font-bold text-slate-500 mb-2 block flex justify-between">
+                                    <span>背景圖案</span>
+                                    {isUploadingBg && <span className="text-brand-purple animate-pulse">處理中...</span>}
+                                </label>
+                                <div className="flex items-center gap-3">
+                                    {settingsForm.bgUrl && <div className="h-10 w-10 rounded-lg bg-cover bg-center border border-slate-200" style={{backgroundImage: `url(${settingsForm.bgUrl})`}}></div>}
+                                    <div className="flex-1">
+                                        <input type="file" id="bgUpload" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, 'bg')} />
+                                        <label htmlFor="bgUpload" className="cursor-pointer w-full bg-white border border-slate-200 hover:border-brand-purple text-slate-700 px-3 py-2 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all">
+                                            <Upload size={16}/> {settingsForm.bgUrl ? '更換背景' : '從相簿/電腦上傳'}
+                                        </label>
+                                    </div>
+                                    {settingsForm.bgUrl && <button onClick={()=>setSettingsForm({...settingsForm, bgUrl: ''})} className="text-slate-400 hover:text-red-500 p-2"><Trash2 size={16}/></button>}
+                                </div>
+                                <p className="text-[10px] text-slate-400 mt-2">作為全系統背景，會自動調整透明度與畫質</p>
                             </div>
                         </div>
                         <div className="mt-4 flex justify-end">
-                            <button onClick={saveSettings} className="bg-slate-900 text-white px-6 py-2 rounded-xl font-bold shadow-lg hover:bg-brand-purple transition-colors">儲存設定</button>
+                            <button onClick={saveSettings} className="bg-slate-900 text-white px-6 py-2 rounded-xl font-bold shadow-lg hover:bg-brand-purple transition-colors">儲存外觀設定</button>
                         </div>
                     </div>
 
@@ -687,31 +781,8 @@
                     {appSettings?.bgUrl && (
                         <div 
                             className="fixed inset-0 z-0 bg-cover bg-center bg-no-repeat pointer-events-none transition-opacity duration-1000" 
-                            style={{ backgroundImage: `url(${appSettings.bgUrl})`, opacity: 0.3 }}
+                            style={{ backgroundImage: `url(${appSettings.bgUrl})`, opacity: 0.2 }}
                         />
-                    )}
-
-                    {/* Setup Screen Modal */}
-                    {isSetupOpen && (
-                        <div className="setup-screen z-50">
-                            <div className="bg-white rounded-3xl p-8 w-full max-w-lg shadow-2xl animate-in zoom-in-95 duration-300">
-                                <div className="text-center mb-6">
-                                    <div className="inline-block p-4 bg-indigo-100 rounded-full text-indigo-600 mb-3"><Database size={32}/></div>
-                                    <h2 className="text-2xl font-black text-slate-900">系統初始化 (System Setup)</h2>
-                                    <p className="text-slate-500 text-sm mt-2">請將 Firebase 設定 (Config Object) 貼在下方。</p>
-                                </div>
-                                <div className="space-y-4">
-                                    <textarea 
-                                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-mono focus:ring-2 focus:ring-indigo-500 h-40 resize-none"
-                                        placeholder={`例如:\n{\n  apiKey: "AIzaSy...",\n  authDomain: "...",\n  projectId: "..."\n}`}
-                                        value={configString}
-                                        onChange={e=>setConfigString(e.target.value)}
-                                    ></textarea>
-                                </div>
-                                <button onClick={handleConfigSave} className="w-full mt-6 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-colors shadow-lg shadow-indigo-200">連接資料庫 (Connect)</button>
-                                <p className="text-xs text-center text-slate-400 mt-4">設定將儲存於您的瀏覽器 (LocalStorage)</p>
-                            </div>
-                        </div>
                     )}
 
                     {/* Mobile Menu Overlay */}
@@ -723,7 +794,6 @@
                                 <div className="grid grid-cols-2 gap-4">
                                     <button onClick={()=>{setActiveTab('yearly');setIsMobileMenuOpen(false)}} className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl active:bg-slate-100"><LayoutGrid size={24} className="text-brand-purple mb-2"/><span className="text-xs font-bold text-slate-600">全年趨勢</span></button>
                                     {isAdmin && <button onClick={()=>{setActiveTab('manager');setIsMobileMenuOpen(false)}} className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl active:bg-slate-100"><Settings size={24} className="text-slate-800 mb-2"/><span className="text-xs font-bold text-slate-600">管理後台</span></button>}
-                                    <button onClick={handleResetConfig} className="flex flex-col items-center justify-center p-4 bg-red-50 rounded-2xl active:bg-red-100"><RefreshCw size={24} className="text-red-500 mb-2"/><span className="text-xs font-bold text-red-500">重置系統</span></button>
                                 </div>
                             </div>
                         </div>
@@ -741,10 +811,9 @@
                             {isAdmin && <button onClick={()=>setActiveTab('manager')} className={`w-full flex items-center gap-4 px-4 py-4 rounded-2xl transition-all font-bold text-sm ${activeTab==='manager'?'bg-slate-900 text-white shadow-lg':'text-slate-500 hover:bg-slate-50'}`}><Settings size={20}/> 管理後台</button>}
                         </nav>
                         <div className="mt-auto pt-6 border-t border-slate-100 space-y-4">
-                            <div><div className="flex justify-between mb-2"><span className="text-[10px] font-bold text-slate-400 uppercase">當前用戶</span><button onClick={()=>setIsAdmin(!isAdmin)}>{isAdmin?<Unlock size={14}/>:<Lock size={14}/>}</button></div><select className="w-full bg-slate-50 border border-slate-200 text-slate-700 font-bold text-sm rounded-xl py-3 px-4" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}><option disabled value="">選擇成員</option>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
+                            <div><div className="flex justify-between mb-2"><span className="text-[10px] font-bold text-slate-400 uppercase">當前用戶</span><button onClick={handleAdminToggle}>{isAdmin?<Unlock size={14}/>:<Lock size={14}/>}</button></div><select className="w-full bg-slate-50 border border-slate-200 text-slate-700 font-bold text-sm rounded-xl py-3 px-4" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}><option disabled value="">選擇成員</option>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
                             <div className="flex justify-between items-center bg-slate-50 p-3 rounded-xl">
-                                <div className="flex items-center gap-2"><div className={`w-2 h-2 rounded-full ${isConfigured ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></div><span className="text-xs font-bold text-slate-500">{isConfigured ? '已連線' : '未連線'}</span></div>
-                                <button onClick={handleResetConfig} className="text-slate-400 hover:text-red-500 transition-colors" title="重置設定"><Settings size={14}/></button>
+                                <div className="flex items-center gap-2"><div className={`w-2 h-2 rounded-full ${isConfigured ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></div><span className="text-xs font-bold text-slate-500">{isConfigured ? '資料庫連線中' : '未連線'}</span></div>
                             </div>
                         </div>
                     </aside>
@@ -755,7 +824,7 @@
                             {appSettings?.logoUrl && <img src={appSettings.logoUrl} alt="Logo" className="h-6 w-auto object-contain" />}
                             <span className="font-black text-transparent bg-clip-text bg-gradient-to-r from-brand-purple to-brand-pink">TOPS TEAM</span>
                         </div>
-                        <div className="flex items-center gap-2"><button onClick={()=>setIsAdmin(!isAdmin)} className="text-slate-400">{isAdmin?<Unlock size={16}/>:<Lock size={16}/>}</button><select className="bg-slate-100 border-none rounded-lg text-xs font-bold py-1 px-2" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
+                        <div className="flex items-center gap-2"><button onClick={handleAdminToggle} className="text-slate-400">{isAdmin?<Unlock size={16}/>:<Lock size={16}/>}</button><select className="bg-slate-100 border-none rounded-lg text-xs font-bold py-1 px-2" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
                     </div>
 
                     {/* Main */}
@@ -774,6 +843,36 @@
                         {[{id:'dashboard',icon:Trophy},{id:'input',icon:Activity},{id:'recruit',icon:UserPlus},{id:'meeting',icon:NotebookPen}].map(i=>(<button key={i.id} onClick={()=>setActiveTab(i.id)} className={`p-3 rounded-2xl transition-all ${activeTab===i.id?'bg-brand-purple shadow-lg scale-110 -translate-y-2':'text-slate-400'}`}><i.icon size={24}/></button>))}
                         <button onClick={()=>setIsMobileMenuOpen(true)} className={`p-3 rounded-2xl transition-all text-slate-400`}><Menu size={24}/></button>
                     </div>
+
+                    {/* Admin Password Modal */}
+                    {isPasswordModalOpen && (
+                        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+                            <div className="bg-white rounded-3xl p-6 w-full max-w-xs animate-in zoom-in-95 duration-300">
+                                <div className="flex justify-center mb-4">
+                                    <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center text-slate-800">
+                                        <Lock size={24} />
+                                    </div>
+                                </div>
+                                <h3 className="font-black text-xl mb-2 text-center text-slate-800">輸入管理密碼</h3>
+                                <p className="text-xs text-center text-slate-500 mb-4">請輸入密碼以解鎖管理後台功能</p>
+                                <div className="space-y-3">
+                                    <input 
+                                        type="password" 
+                                        placeholder="輸入密碼..." 
+                                        className="w-full bg-slate-50 border-none rounded-xl p-3 font-bold text-center tracking-widest focus:ring-2 focus:ring-brand-purple" 
+                                        value={passwordInput} 
+                                        onChange={e=>setPasswordInput(e.target.value)}
+                                        onKeyDown={e => e.key === 'Enter' && verifyPassword()}
+                                        autoFocus
+                                    />
+                                </div>
+                                <div className="flex gap-2 mt-6">
+                                    <button onClick={()=>setIsPasswordModalOpen(false)} className="flex-1 py-3 font-bold text-slate-400 bg-slate-50 rounded-xl hover:bg-slate-100 transition-colors">取消</button>
+                                    <button onClick={verifyPassword} className="flex-1 bg-slate-900 text-white rounded-xl font-bold shadow-lg hover:bg-brand-purple transition-colors">解鎖</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Add/Edit User Modal */}
                     {isUserModalOpen && (
