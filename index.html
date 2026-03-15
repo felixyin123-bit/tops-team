@@ -116,7 +116,7 @@
         };
         const generateId = () => Date.now().toString(36) + Math.random().toString(36).substring(2);
 
-        // Resize Image Helper (壓縮圖片以避免超過資料庫大小限制)
+        // Resize Image Helper (壓縮圖片)
         const resizeImage = (file, isLogo) => {
             return new Promise((resolve, reject) => {
                 const reader = new FileReader();
@@ -141,10 +141,8 @@
                         const ctx = canvas.getContext('2d');
                         ctx.drawImage(img, 0, 0, width, height);
                         
-                        // Logo 建議保留 PNG 透明度，背景使用 JPEG 壓縮節省空間
                         const mimeType = isLogo ? 'image/png' : 'image/jpeg';
                         const quality = isLogo ? undefined : 0.6;
-                        
                         resolve(canvas.toDataURL(mimeType, quality));
                     };
                     img.onerror = reject;
@@ -160,7 +158,6 @@
             const [fbAuth, setFbAuth] = useState(null);
             const [fbDb, setFbDb] = useState(null);
             const [isConfigured, setIsConfigured] = useState(false);
-            const [isSetupOpen, setIsSetupOpen] = useState(false);
             const [appId, setAppId] = useState('tops-team-default');
 
             // App State
@@ -190,7 +187,7 @@
             const [activityInputs, setActivityInputs] = useState({});
             const [saveStatus, setSaveStatus] = useState('');
             const [dealForm, setDealForm] = useState({ client: '', type: '', fyc: '' });
-            const [recruitForm, setRecruitForm] = useState({ name: '' });
+            const [recruitForm, setRecruitForm] = useState({ name: '', remark: '' }); // 加入 remark
             const [meetingForm, setMeetingForm] = useState({ win: '', challenge: '', learning1: '', learning2: '', learning3: '', nextWeekTarget: 0 });
             
             const [isUserModalOpen, setIsUserModalOpen] = useState(false);
@@ -200,7 +197,6 @@
             // --- Initialization ---
             useEffect(() => {
                 const initSystem = async () => {
-                    // 使用用戶指定的 Firebase Config
                     const config = {
                         apiKey: "AIzaSyCzmWFLMNI4XM1y0RKBCyIiHnKt2HcuHdU",
                         authDomain: "felix-client-dara-base.firebaseapp.com",
@@ -218,7 +214,6 @@
                             const db = getFirestore(app);
                             setFbApp(app); setFbAuth(auth); setFbDb(db); setIsConfigured(true);
                             
-                            // 強制使用匿名登入
                             await signInAnonymously(auth);
                             
                             document.getElementById('loader').style.display = 'none';
@@ -244,7 +239,6 @@
                     const unsubUsers = onSnapshot(query(collection(fbDb, 'artifacts', appId, 'public', 'data', 'users')), (snap) => {
                         const members = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                         setTeamMembers(members);
-                        if (!currentUser && members.length > 0) setCurrentUser(members[0]);
                     });
                     const unsubActivities = onSnapshot(query(collection(fbDb, 'artifacts', appId, 'public', 'data', 'activities')), (snap) => {
                         const data = {}; snap.docs.forEach(doc => data[doc.id] = doc.data()); setActivities(data);
@@ -263,7 +257,6 @@
                 } catch (err) { console.error("Snapshot Error", err); }
             }, [user, fbDb, appId]);
 
-            // Update local meeting form when user or date changes to avoid IME issues
             useEffect(() => {
                 if (currentUser) {
                     const docId = getDocId(currentUser.id, selectedMonth, selectedWeek);
@@ -288,7 +281,14 @@
             const calculateWeeklyScore = (uid, m, w, category = 'sales') => {
                 const data = getWeeklyData(uid, m, w);
                 const types = category === 'sales' ? SALES_ACTIVITY_TYPES : RECRUIT_ACTIVITY_TYPES;
-                return Object.keys(types).reduce((acc, key) => acc + (data[key] || []).length * types[key].points, 0);
+                let score = Object.keys(types).reduce((acc, key) => acc + (data[key] || []).length * types[key].points, 0);
+                
+                // 需求 4: 將 deals 的數量也計算為 Closing 的活動量分數 (5 pts) 以反映在排行榜
+                if (category === 'sales') {
+                    score += (data.deals || []).length * 5;
+                }
+                
+                return score;
             };
             const calculateMonthlyScore = (userId, month, category = 'sales') => {
                 return WEEKS.reduce((acc, week) => acc + calculateWeeklyScore(userId, month, week, category), 0);
@@ -297,11 +297,16 @@
                 let activityKing = null, closingKing = null, recruitKing = null;
                 let maxActivity = -1, maxClosing = -1, maxRecruit = -1;
                 teamMembers.forEach(mem => {
+                    // 活動量MVP
                     const sScore = calculateWeeklyScore(mem.id, m, w, 'sales');
                     if (sScore > maxActivity && sScore > 0) { maxActivity = sScore; activityKing = mem; }
+                    
+                    // 成交王MVP (直接計算 deals 數量，避免與手動 closing 重複混淆)
                     const data = getWeeklyData(mem.id, m, w);
-                    const deals = (data.closing || []).length + (data.deals || []).length;
+                    const deals = (data.deals || []).length;
                     if (deals > maxClosing && deals > 0) { maxClosing = deals; closingKing = mem; }
+                    
+                    // 招募王MVP
                     const rScore = calculateWeeklyScore(mem.id, m, w, 'recruit');
                     if (rScore > maxRecruit && rScore > 0) { maxRecruit = rScore; recruitKing = mem; }
                 });
@@ -311,7 +316,6 @@
             // Actions
             const checkDb = () => { if (!fbDb || !user) { alert("尚未連接資料庫。"); return false; } return true; };
             
-            // 密碼解鎖處理
             const handleAdminToggle = () => {
                 if (isAdmin) {
                     setIsAdmin(false);
@@ -333,7 +337,6 @@
                 }
             };
             
-            // 處理圖片上傳
             const handleImageUpload = async (e, type) => {
                 const file = e.target.files[0];
                 if (!file) return;
@@ -350,7 +353,7 @@
                 } finally {
                     if (isLogo) setIsUploadingLogo(false);
                     else setIsUploadingBg(false);
-                    e.target.value = ''; // Reset input
+                    e.target.value = ''; 
                 }
             };
 
@@ -395,7 +398,7 @@
                         recruits: [...(currentData.recruits || []), { ...recruitForm, id: Date.now(), date: new Date().toISOString() }] 
                     });
                     await updateDoc(doc(fbDb, 'artifacts', appId, 'public', 'data', 'users', currentUser.id), { recruitedCount: increment(1) });
-                    setRecruitForm({ name: '' });
+                    setRecruitForm({ name: '', remark: '' });
                 } catch(e) { alert('新增招募失敗: ' + e.message); }
             };
 
@@ -472,6 +475,30 @@
                 }
             };
 
+            // --- 身份選擇畫面 (Login Intercept) ---
+            if (isConfigured && !currentUser && teamMembers.length > 0) {
+                return (
+                    <div className="flex min-h-screen relative overflow-hidden bg-slate-50 justify-center items-center">
+                        {appSettings?.bgUrl && <div className="fixed inset-0 z-0 bg-cover bg-center bg-no-repeat pointer-events-none transition-opacity duration-1000" style={{ backgroundImage: `url(${appSettings.bgUrl})`, opacity: 0.2 }} />}
+                        <div className="relative z-10 w-full max-w-4xl p-6">
+                            <div className="text-center mb-10">
+                                {appSettings?.logoUrl && <img src={appSettings.logoUrl} alt="Logo" className="h-24 w-auto mx-auto mb-6 object-contain shadow-xl rounded-2xl bg-white/50 p-2 backdrop-blur-md" />}
+                                <h1 className="text-4xl font-black text-slate-900 mb-2 tracking-tight">選擇您的身份</h1>
+                                <p className="text-slate-500 font-bold">請點擊您的名字以進入系統</p>
+                            </div>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                {teamMembers.map(m => (
+                                    <button key={m.id} onClick={() => setCurrentUser(m)} className="glass-panel p-6 rounded-3xl flex flex-col items-center gap-4 hover:border-brand-purple hover:shadow-xl hover:-translate-y-1 transition-all group">
+                                        <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center font-black text-xl border-4 border-white shadow-md group-hover:bg-brand-purple group-hover:text-white transition-colors">{m.avatar}</div>
+                                        <div className="text-center"><div className="font-bold text-slate-800 text-lg">{m.name}</div><div className="text-xs text-slate-400 font-bold mt-1">{m.role}</div></div>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
             // --- Renders ---
             const renderDashboard = () => {
                 const { activityKing, closingKing, recruitKing } = calculateMVPs(selectedMonth, selectedWeek);
@@ -480,7 +507,7 @@
                     <div className="space-y-6 animate-in fade-in duration-500 pb-24">
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                              {[{ title: "活動量之王", icon: Crown, bg: "bg-yellow-400", color: "text-yellow-600", valColor: "text-yellow-500", data: activityKing, suffix: "分", val: activityKing ? calculateWeeklyScore(activityKing.id, selectedMonth, selectedWeek, 'sales') : 0 },
-                               { title: "本週成交王", icon: Gem, bg: "bg-emerald-400", color: "text-emerald-600", valColor: "text-emerald-500", data: closingKing, suffix: "單", val: closingKing ? (getWeeklyData(closingKing.id, selectedMonth, selectedWeek).closing||[]).length + (getWeeklyData(closingKing.id, selectedMonth, selectedWeek).deals||[]).length : 0 },
+                               { title: "本週成交王", icon: Gem, bg: "bg-emerald-400", color: "text-emerald-600", valColor: "text-emerald-500", data: closingKing, suffix: "單", val: closingKing ? (getWeeklyData(closingKing.id, selectedMonth, selectedWeek).deals||[]).length : 0 },
                                { title: "招募王", icon: UserPlus, bg: "bg-purple-400", color: "text-purple-600", valColor: "text-purple-500", data: recruitKing, suffix: "分", val: recruitKing ? calculateWeeklyScore(recruitKing.id, selectedMonth, selectedWeek, 'recruit') : 0 }
                              ].map((card, i) => (
                                 <div key={i} className="glass-panel rounded-3xl p-5 relative overflow-hidden group">
@@ -514,7 +541,7 @@
                                             <div className="flex-1">
                                                 <div className="flex justify-between items-center mb-1"><h3 className="font-bold text-slate-800">{m.name}</h3><span className="text-xl font-black text-brand-purple">{sScore} <span className="text-xs text-slate-400 font-medium">活動量</span></span></div>
                                                 {sTarget > 0 && <div className="mb-2"><div className="flex justify-between text-[10px] uppercase font-bold text-slate-400 mb-1"><span>銷售活動進度</span><span>{Math.round((sScore/sTarget)*100)}%</span></div><div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-brand-purple to-brand-pink" style={{width:`${Math.min(100,(sScore/sTarget)*100)}%`}}></div></div></div>}
-                                                <div className="mb-2"><div className="flex justify-between text-[10px] uppercase font-bold text-slate-400 mb-1"><span>成功招募人數 (Target: {recruitTarget})</span><span className={recruitedCount > 0 ? 'text-indigo-600 font-bold' : ''}>{recruitedCount} 人 ({Math.round(recruitPct)}%)</span></div><div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-blue-400 to-indigo-500" style={{width:`${recruitPct}%`}}></div></div></div>
+                                                <div className="mb-2"><div className="flex justify-between text-[10px] uppercase font-bold text-slate-400 mb-1"><span>追蹤招募人數 (Target: {recruitTarget})</span><span className={recruitedCount > 0 ? 'text-indigo-600 font-bold' : ''}>{recruitedCount} 人 ({Math.round(recruitPct)}%)</span></div><div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-blue-400 to-indigo-500" style={{width:`${recruitPct}%`}}></div></div></div>
                                                 <div><div className="flex justify-between text-[10px] uppercase font-bold text-slate-400 mb-1"><span>業績目標 (FYC): ${m.target.toLocaleString()}</span><span className={revPct >= 100 ? 'text-green-600' : 'text-slate-600'}>${m.achieved.toLocaleString()} ({Math.round(revPct)}%)</span></div><div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden"><div className={`h-full rounded-full ${revPct>=100?'bg-emerald-400':'bg-slate-800'}`} style={{width:`${revPct}%`}}></div></div></div>
                                             </div>
                                         </div>
@@ -530,7 +557,6 @@
                 if(!currentUser) return <div className="text-center py-20 font-bold text-slate-400">請先選擇成員 (Select User)</div>;
                 const score = calculateWeeklyScore(currentUser.id, selectedMonth, selectedWeek, 'sales');
                 const target = getEffectiveTargetScore(currentUser.id, selectedMonth, selectedWeek);
-                const pct = target > 0 ? Math.min(100, (score/target)*100) : 0;
                 const deals = getWeeklyData(currentUser.id, selectedMonth, selectedWeek).deals || [];
                 const weeklyData = getWeeklyData(currentUser.id, selectedMonth, selectedWeek);
 
@@ -541,13 +567,14 @@
                             <div className="absolute top-0 right-0 w-64 h-64 bg-brand-purple rounded-full blur-[80px] opacity-40"></div>
                             <div className="relative z-10 flex justify-between items-center">
                                 <div><div className="flex items-center gap-2 mb-1 opacity-80"><Zap size={14} className="text-yellow-400 fill-yellow-400"/><span className="text-xs font-bold uppercase tracking-widest">本週活動量 (Weekly Activity)</span></div><div className="text-4xl font-black">{target || '--'} <span className="text-sm opacity-50">分 (pts)</span></div></div>
-                                <div className="text-right"><div className="text-4xl font-black">{score}</div><div className={`text-xs font-bold ${pct>=100?'text-green-400':'opacity-50'}`}>{Math.round(pct)}% 達成</div></div>
+                                <div className="text-right"><div className="text-4xl font-black">{score}</div></div>
                             </div>
                         </div>
 
                         {/* Deal Tracker */}
                         <div className="glass-panel rounded-3xl p-5 border-l-4 border-emerald-400">
                             <h3 className="font-bold text-slate-800 mb-3 flex items-center gap-2"><DollarSign size={18} className="text-emerald-500"/> 保單成交輸入 (Deal Tracker)</h3>
+                            <p className="text-[10px] text-slate-400 mb-3 font-bold">於此處輸入的成交紀錄，系統會自動轉換為 Closing 項目並計入您的活動量分數中。</p>
                             <div className="flex gap-2 mb-3">
                                 <input placeholder="客戶名稱" className="flex-1 bg-white border-none rounded-xl px-3 py-2 text-sm font-bold shadow-sm focus:ring-2 focus:ring-emerald-500" value={dealForm.client} onChange={e=>setDealForm({...dealForm,client:e.target.value})}/>
                                 <input placeholder="種類" className="flex-1 bg-white border-none rounded-xl px-3 py-2 text-sm font-bold shadow-sm focus:ring-2 focus:ring-emerald-500" value={dealForm.type} onChange={e=>setDealForm({...dealForm,type:e.target.value})}/>
@@ -598,7 +625,7 @@
                             <div className="relative z-10 flex justify-between items-center">
                                 <div><div className="flex items-center gap-2 mb-1 opacity-80"><UserPlus size={14} className="text-pink-400"/><span className="text-xs font-bold uppercase tracking-widest">招募活動分數</span></div><div className="text-4xl font-black">{score} <span className="text-sm opacity-50">pts</span></div></div>
                                 <div className="text-right">
-                                    <div className="flex items-center gap-2 mb-1 justify-end opacity-80"><UserCheck size={14} className="text-green-400"/><span className="text-xs font-bold uppercase tracking-widest">成功招募人數</span></div>
+                                    <div className="flex items-center gap-2 mb-1 justify-end opacity-80"><UserCheck size={14} className="text-green-400"/><span className="text-xs font-bold uppercase tracking-widest">招募追蹤人數</span></div>
                                     <div className="text-3xl font-black">{recruitedCount} <span className="text-sm opacity-50 text-white">/ {recruitTarget} 人</span></div>
                                 </div>
                             </div>
@@ -606,16 +633,25 @@
 
                         {/* SUCCESSFUL RECRUIT TRACKER */}
                         <div className="glass-panel rounded-3xl p-5 border-l-4 border-indigo-500">
-                            <h3 className="font-bold text-slate-800 mb-3 flex items-center gap-2"><UserCheck size={18} className="text-indigo-500"/> 成功招募追蹤 (Successful Recruits)</h3>
-                            <div className="flex gap-2 mb-3">
-                                <input placeholder="新人名字 (New Agent Name)" className="flex-1 bg-white border-none rounded-xl px-3 py-2 text-sm font-bold shadow-sm focus:ring-2 focus:ring-indigo-500" value={recruitForm.name} onChange={e=>setRecruitForm({...recruitForm,name:e.target.value})}/>
-                                <button onClick={addRecruit} className="bg-indigo-600 text-white px-4 rounded-xl flex items-center justify-center shadow-lg active:scale-95 font-bold text-sm">新增</button>
+                            <h3 className="font-bold text-slate-800 mb-3 flex items-center gap-2"><UserCheck size={18} className="text-indigo-500"/> 招募追蹤 (Recruit Tracker)</h3>
+                            <div className="flex flex-col md:flex-row gap-2 mb-3">
+                                <input placeholder="名字 (Potential Recruit Name)" className="flex-1 bg-white border-none rounded-xl px-3 py-2 text-sm font-bold shadow-sm focus:ring-2 focus:ring-indigo-500" value={recruitForm.name} onChange={e=>setRecruitForm({...recruitForm,name:e.target.value})}/>
+                                <div className="flex gap-2">
+                                    <input placeholder="備註 (Remark)" className="flex-1 md:w-40 bg-white border-none rounded-xl px-3 py-2 text-sm font-bold shadow-sm focus:ring-2 focus:ring-indigo-500" value={recruitForm.remark} onChange={e=>setRecruitForm({...recruitForm,remark:e.target.value})}/>
+                                    <button onClick={addRecruit} className="bg-indigo-600 text-white px-4 rounded-xl flex items-center justify-center shadow-lg active:scale-95 font-bold text-sm">新增</button>
+                                </div>
                             </div>
                             {recruitsList.length > 0 && (
                                 <div className="space-y-2">
                                     {recruitsList.map((r,i)=>(
                                         <div key={i} className="flex justify-between items-center bg-indigo-50/50 p-3 rounded-xl text-sm border border-indigo-100">
-                                            <div className="flex items-center gap-2"><UserCheck size={14} className="text-indigo-600"/><span className="font-bold text-slate-800">{r.name}</span></div>
+                                            <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <UserCheck size={14} className="text-indigo-600"/>
+                                                    <span className="font-bold text-slate-800">{r.name}</span>
+                                                </div>
+                                                {r.remark && <span className="text-xs text-indigo-500 font-bold bg-indigo-100 px-2 py-0.5 rounded-md w-fit">{r.remark}</span>}
+                                            </div>
                                             <button onClick={()=>deleteRecruit(i)}><Trash2 size={14} className="text-slate-400 hover:text-red-500"/></button>
                                         </div>
                                     ))}
@@ -636,7 +672,7 @@
                                         <div className="p-2">
                                             <div className="flex gap-2 mb-2">
                                                 <input placeholder="名字/備註..." className="flex-1 bg-slate-50 border-none rounded-xl px-3 py-2 text-sm font-bold focus:ring-2 focus:ring-indigo-500" value={text} onChange={e => setActivityInputs(prev => ({...prev, [t.id]: e.target.value}))} onKeyDown={e => e.key === 'Enter' && addItem(t.id)} />
-                                                <button onClick={() => addItem(t.id)} className="bg-indigo-900 text-white w-10 rounded-xl flex items-center justify-center shadow-md active:scale-95"><Plus size={16}/></button>
+                                                <button onClick={() => addItem(t.id)} className="bg-slate-900 text-white w-10 rounded-xl flex items-center justify-center shadow-md active:scale-95"><Plus size={16}/></button>
                                             </div>
                                             {entries.length > 0 && <div className="space-y-1 pl-1">{entries.map((item, idx) => (<div key={idx} className="flex justify-between items-center text-xs text-slate-600 bg-slate-50 px-2 py-1.5 rounded-lg group"><span className="truncate">{item}</span><button onClick={() => deleteItem(t.id, idx)} className="text-slate-300 hover:text-red-400"><Trash2 size={12}/></button></div>))}</div>}
                                         </div>
@@ -683,6 +719,165 @@
                                     <span className="text-xs font-bold opacity-60 pr-1">分</span>
                                 </div>
                             </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderSummary = () => {
+                if(!currentUser) return <div className="text-center py-20 font-bold text-slate-400">請先選擇成員 (Select User)</div>;
+                
+                let monthlyStats = { newClient: 0, sendMessage: 0, threeQ: 0, salesKit: 0, closing: 0 };
+                let monthlyDeals = [];
+                let totalFyc = 0;
+                
+                // 收集詳細文字紀錄
+                let monthlyDetails = { newClient: [], sendMessage: [], threeQ: [], salesKit: [], closing: [], recruits: [] };
+
+                WEEKS.forEach(week => {
+                    const wData = getWeeklyData(currentUser.id, selectedMonth, week);
+                    
+                    // 統計數字
+                    monthlyStats.newClient += (wData.newClient || []).length;
+                    monthlyStats.sendMessage += (wData.sendMessage || []).length;
+                    monthlyStats.threeQ += (wData.threeQ || []).length;
+                    monthlyStats.salesKit += (wData.salesKit || []).length;
+                    
+                    const cCount = (wData.closing || []).length;
+                    const dCount = (wData.deals || []).length;
+                    monthlyStats.closing += (cCount + dCount);
+
+                    if (wData.deals) {
+                        wData.deals.forEach(d => {
+                            monthlyDeals.push({ ...d, week });
+                            totalFyc += parseInt(d.fyc || 0);
+                        });
+                    }
+                    
+                    // 收集詳細跟進名單
+                    Object.keys(SALES_ACTIVITY_TYPES).forEach(key => {
+                        if (wData[key] && wData[key].length > 0) {
+                            monthlyDetails[key].push(...wData[key].map(item => ({ week, text: item })));
+                        }
+                    });
+                    
+                    // 收集招募名單
+                    if (wData.recruits && wData.recruits.length > 0) {
+                        monthlyDetails.recruits.push(...wData.recruits.map(r => ({ week, ...r })));
+                    }
+                });
+
+                return (
+                    <div className="space-y-6 pb-24 animate-in slide-in-from-right duration-300">
+                        <div className="flex justify-between items-center mb-2">
+                            <h2 className="text-2xl font-black text-slate-800 flex items-center gap-2"><FileText className="text-brand-purple"/> 個人月結 ({selectedMonth})</h2>
+                        </div>
+
+                        {/* 個人活動量總結 */}
+                        <div className="glass-panel rounded-3xl p-5 border-l-4 border-brand-purple">
+                            <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><Activity className="text-brand-purple" size={20}/> 個人活動量總結</h3>
+                            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                                {[
+                                    { label: 'New Client', val: monthlyStats.newClient, color: 'text-cyan-600', bg: 'bg-cyan-50' },
+                                    { label: 'Invite / Msg', val: monthlyStats.sendMessage, color: 'text-violet-600', bg: 'bg-violet-50' },
+                                    { label: '3Q Analysis', val: monthlyStats.threeQ, color: 'text-fuchsia-600', bg: 'bg-fuchsia-50' },
+                                    { label: 'Presentation', val: monthlyStats.salesKit, color: 'text-orange-600', bg: 'bg-orange-50' },
+                                    { label: 'Closing Deal', val: monthlyStats.closing, color: 'text-emerald-600', bg: 'bg-emerald-50' }
+                                ].map((s, i) => (
+                                    <div key={i} className={`p-4 rounded-2xl ${s.bg} border border-white shadow-sm text-center flex flex-col justify-center`}>
+                                        <div className="text-[10px] font-bold text-slate-500 mb-1 uppercase tracking-wider">{s.label}</div>
+                                        <div className={`text-3xl font-black ${s.color}`}>{s.val}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* 簽單總結 */}
+                        <div className="glass-panel rounded-3xl p-5 border-l-4 border-emerald-400">
+                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 gap-4">
+                                <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><DollarSign className="text-emerald-500" size={20}/> 個人簽單總結</h3>
+                                <div className="bg-emerald-50 px-4 py-2 rounded-xl border border-emerald-100 flex items-center gap-3">
+                                    <span className="text-xs font-bold text-emerald-800 uppercase tracking-widest">總 FYC</span>
+                                    <span className="text-2xl font-black text-emerald-600">${totalFyc.toLocaleString()}</span>
+                                </div>
+                            </div>
+                            
+                            {monthlyDeals.length > 0 ? (
+                                <div className="overflow-x-auto rounded-xl border border-slate-100">
+                                    <table className="w-full text-sm text-left">
+                                        <thead className="bg-slate-50 text-slate-600">
+                                            <tr>
+                                                <th className="px-4 py-3 font-bold whitespace-nowrap">週次</th>
+                                                <th className="px-4 py-3 font-bold w-full">客戶名稱</th>
+                                                <th className="px-4 py-3 font-bold whitespace-nowrap">種類</th>
+                                                <th className="px-4 py-3 font-bold text-right whitespace-nowrap">FYC ($)</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100 bg-white">
+                                            {monthlyDeals.map((d, i) => (
+                                                <tr key={i} className="hover:bg-slate-50 transition-colors">
+                                                    <td className="px-4 py-3 font-medium text-slate-400 whitespace-nowrap text-xs">{d.week}</td>
+                                                    <td className="px-4 py-3 font-bold text-slate-800">{d.client}</td>
+                                                    <td className="px-4 py-3 whitespace-nowrap"><span className="text-[10px] text-emerald-600 bg-emerald-50 px-2 py-1 rounded-md font-bold">{d.type}</span></td>
+                                                    <td className="px-4 py-3 font-black text-emerald-600 text-right whitespace-nowrap">${parseInt(d.fyc).toLocaleString()}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            ) : (
+                                <div className="text-center py-10 bg-slate-50 rounded-2xl border border-slate-100 text-slate-400 font-bold flex flex-col items-center gap-2">
+                                    <DollarSign size={32} className="opacity-20"/>
+                                    本月尚無簽單紀錄
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 潛在客戶跟進清單 (Sales Pipeline) */}
+                        <div className="glass-panel rounded-3xl p-5 border-l-4 border-cyan-400">
+                            <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><Users className="text-cyan-500" size={20}/> 潛在客戶跟進清單 (Sales Pipeline)</h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {Object.values(SALES_ACTIVITY_TYPES).map(t => {
+                                    const items = monthlyDetails[t.id] || [];
+                                    if (items.length === 0) return null;
+                                    return (
+                                        <div key={t.id} className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                                            <h4 className={`font-bold text-sm mb-3 ${t.color} flex items-center gap-2`}><t.icon size={16}/> {t.label} ({items.length})</h4>
+                                            <ul className="space-y-2">
+                                                {items.map((item, idx) => (
+                                                    <li key={idx} className="bg-white p-2 rounded-xl text-xs font-medium text-slate-700 shadow-sm border border-slate-100 flex justify-between items-center">
+                                                        <span className="truncate" title={item.text}>{item.text}</span>
+                                                        <span className="text-[9px] text-slate-400 bg-slate-50 px-1.5 py-0.5 rounded-md flex-shrink-0 ml-2">{item.week}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )
+                                })}
+                                {Object.values(SALES_ACTIVITY_TYPES).every(t => (monthlyDetails[t.id] || []).length === 0) && (
+                                    <div className="col-span-full text-center py-6 text-slate-400 font-bold text-sm">本月尚無客戶跟進紀錄</div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* 潛在招募跟進清單 (Recruit Pipeline) */}
+                        <div className="glass-panel rounded-3xl p-5 border-l-4 border-pink-400">
+                            <h3 className="text-lg font-black text-slate-800 mb-4 flex items-center gap-2"><UserPlus className="text-pink-500" size={20}/> 潛在招募跟進清單 (Recruit Pipeline)</h3>
+                            {monthlyDetails.recruits.length > 0 ? (
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {monthlyDetails.recruits.map((r, i) => (
+                                        <div key={i} className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm flex flex-col gap-2">
+                                            <div className="flex justify-between items-start">
+                                                <div className="font-bold text-slate-800 text-sm flex items-center gap-2"><UserCheck size={14} className="text-indigo-500"/> {r.name}</div>
+                                                <span className="text-[9px] text-slate-400 bg-slate-50 px-1.5 py-0.5 rounded-md flex-shrink-0 ml-2">{r.week}</span>
+                                            </div>
+                                            {r.remark && <div className="text-xs text-indigo-600 bg-indigo-50 px-2 py-1.5 rounded-lg font-medium">{r.remark}</div>}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-center py-6 bg-slate-50 rounded-2xl border border-slate-100 text-slate-400 font-bold text-sm">本月尚無招募追蹤紀錄</div>
+                            )}
                         </div>
                     </div>
                 );
@@ -792,6 +987,7 @@
                                 <div className="flex justify-center mb-4"><div className="w-12 h-1.5 bg-slate-200 rounded-full"></div></div>
                                 <h3 className="text-lg font-black text-slate-800 mb-4">更多選項</h3>
                                 <div className="grid grid-cols-2 gap-4">
+                                    <button onClick={()=>{setActiveTab('summary');setIsMobileMenuOpen(false)}} className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl active:bg-slate-100"><FileText size={24} className="text-brand-purple mb-2"/><span className="text-xs font-bold text-slate-600">個人月結</span></button>
                                     <button onClick={()=>{setActiveTab('yearly');setIsMobileMenuOpen(false)}} className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl active:bg-slate-100"><LayoutGrid size={24} className="text-brand-purple mb-2"/><span className="text-xs font-bold text-slate-600">全年趨勢</span></button>
                                     {isAdmin && <button onClick={()=>{setActiveTab('manager');setIsMobileMenuOpen(false)}} className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl active:bg-slate-100"><Settings size={24} className="text-slate-800 mb-2"/><span className="text-xs font-bold text-slate-600">管理後台</span></button>}
                                 </div>
@@ -800,46 +996,75 @@
                     )}
 
                     {/* Desktop Sidebar */}
-                    <aside className="hidden md:flex w-72 flex-col fixed inset-y-0 z-50 bg-white/95 backdrop-blur-md border-r border-slate-100 p-6">
+                    <aside className="hidden md:flex w-72 flex-col fixed inset-y-0 z-50 bg-white/95 backdrop-blur-md border-r border-slate-100 p-6 shadow-sm">
                         <div className="mb-10">
                             {appSettings?.logoUrl && <img src={appSettings.logoUrl} alt="Logo" className="h-16 w-auto mb-4 object-contain" />}
                             <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-brand-purple to-brand-pink leading-tight">TOPS TEAM</h1>
                             <p className="text-xs font-bold text-slate-400 tracking-[0.2em] mt-2">活動量系統</p>
                         </div>
                         <nav className="flex-1 space-y-2">
-                            {[{id:'dashboard',icon:Trophy,label:'排行榜'},{id:'input',icon:Activity,label:'活動量'},{id:'recruit',icon:UserPlus,label:'招募活動'},{id:'meeting',icon:NotebookPen,label:'每週會議'},{id:'yearly',icon:LayoutGrid,label:'全年趨勢'}].map(i=>(<button key={i.id} onClick={()=>setActiveTab(i.id)} className={`w-full flex items-center gap-4 px-4 py-4 rounded-2xl transition-all font-bold text-sm ${activeTab===i.id?'bg-slate-900 text-white shadow-lg':'text-slate-500 hover:bg-slate-50'}`}><i.icon size={20}/> {i.label}</button>))}
+                            {[{id:'dashboard',icon:Trophy,label:'排行榜'},{id:'input',icon:Activity,label:'活動量'},{id:'recruit',icon:UserPlus,label:'招募活動'},{id:'meeting',icon:NotebookPen,label:'每週會議'},{id:'summary',icon:FileText,label:'個人月結'},{id:'yearly',icon:LayoutGrid,label:'全年趨勢'}].map(i=>(<button key={i.id} onClick={()=>setActiveTab(i.id)} className={`w-full flex items-center gap-4 px-4 py-4 rounded-2xl transition-all font-bold text-sm ${activeTab===i.id?'bg-slate-900 text-white shadow-lg':'text-slate-500 hover:bg-slate-50'}`}><i.icon size={20}/> {i.label}</button>))}
                             {isAdmin && <button onClick={()=>setActiveTab('manager')} className={`w-full flex items-center gap-4 px-4 py-4 rounded-2xl transition-all font-bold text-sm ${activeTab==='manager'?'bg-slate-900 text-white shadow-lg':'text-slate-500 hover:bg-slate-50'}`}><Settings size={20}/> 管理後台</button>}
                         </nav>
-                        <div className="mt-auto pt-6 border-t border-slate-100 space-y-4">
-                            <div><div className="flex justify-between mb-2"><span className="text-[10px] font-bold text-slate-400 uppercase">當前用戶</span><button onClick={handleAdminToggle}>{isAdmin?<Unlock size={14}/>:<Lock size={14}/>}</button></div><select className="w-full bg-slate-50 border border-slate-200 text-slate-700 font-bold text-sm rounded-xl py-3 px-4" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}><option disabled value="">選擇成員</option>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
-                            <div className="flex justify-between items-center bg-slate-50 p-3 rounded-xl">
-                                <div className="flex items-center gap-2"><div className={`w-2 h-2 rounded-full ${isConfigured ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></div><span className="text-xs font-bold text-slate-500">{isConfigured ? '資料庫連線中' : '未連線'}</span></div>
+                        
+                        {/* Desktop User Info & Logout */}
+                        <div className="mt-auto pt-6 border-t border-slate-100 space-y-3">
+                            <div className="flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-100">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 rounded-full bg-brand-purple text-white flex items-center justify-center font-bold text-sm shadow-sm">{currentUser?.avatar}</div>
+                                    <div><div className="text-sm font-black text-slate-800">{currentUser?.name}</div><div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{currentUser?.role}</div></div>
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                    <button onClick={handleAdminToggle} className="p-2 text-slate-400 hover:text-brand-purple transition-colors bg-white rounded-lg shadow-sm" title="管理員">{isAdmin?<Unlock size={14}/>:<Lock size={14}/>}</button>
+                                </div>
                             </div>
+                            <button onClick={()=>setCurrentUser(null)} className="w-full flex items-center justify-center gap-2 bg-red-50 text-red-500 hover:bg-red-500 hover:text-white py-3 rounded-xl font-bold text-sm transition-colors shadow-sm"><LogOut size={16}/> 登出系統</button>
                         </div>
                     </aside>
 
                     {/* Mobile Header */}
-                    <div className="md:hidden fixed top-0 inset-x-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-100 p-4 flex justify-between items-center">
+                    <div className="md:hidden fixed top-0 inset-x-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-100 p-4 flex justify-between items-center shadow-sm">
                         <div className="flex items-center gap-2">
                             {appSettings?.logoUrl && <img src={appSettings.logoUrl} alt="Logo" className="h-6 w-auto object-contain" />}
-                            <span className="font-black text-transparent bg-clip-text bg-gradient-to-r from-brand-purple to-brand-pink">TOPS TEAM</span>
+                            <span className="font-black text-transparent bg-clip-text bg-gradient-to-r from-brand-purple to-brand-pink text-lg">TOPS TEAM</span>
                         </div>
-                        <div className="flex items-center gap-2"><button onClick={handleAdminToggle} className="text-slate-400">{isAdmin?<Unlock size={16}/>:<Lock size={16}/>}</button><select className="bg-slate-100 border-none rounded-lg text-xs font-bold py-1 px-2" value={currentUser?.id||''} onChange={e=>setCurrentUser(teamMembers.find(u=>u.id===e.target.value))}>{teamMembers.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
+                        <div className="flex items-center gap-3">
+                            <div className="flex flex-col items-end">
+                                <span className="text-xs font-black text-slate-800">{currentUser?.name}</span>
+                                <span className="text-[9px] font-bold text-slate-400 uppercase">{currentUser?.role}</span>
+                            </div>
+                            <button onClick={handleAdminToggle} className="p-2 text-slate-400 bg-slate-50 rounded-lg">{isAdmin?<Unlock size={14}/>:<Lock size={14}/>}</button>
+                            <button onClick={()=>setCurrentUser(null)} className="p-2 text-red-500 bg-red-50 rounded-lg hover:bg-red-500 hover:text-white transition-colors"><LogOut size={14}/></button>
+                        </div>
                     </div>
 
-                    {/* Main */}
-                    <main className="flex-1 relative z-10 md:ml-72 p-4 pt-20 md:p-10 max-w-5xl mx-auto w-full">
-                        <div className="flex justify-between items-end mb-6"><div><h1 className="text-3xl font-black text-slate-900 tracking-tight">{activeTab==='dashboard'?'排行榜':activeTab==='input'?'活動量':activeTab==='recruit'?'招募活動':activeTab==='meeting'?'每週會議':activeTab==='manager'?'管理後台':'全年趨勢'}</h1><p className="text-slate-400 font-medium text-sm mt-1">{selectedMonth}, {selectedWeek}</p></div><div className="flex gap-2"><select value={selectedMonth} onChange={e=>setSelectedMonth(e.target.value)} className="bg-white border border-slate-200 rounded-xl text-sm font-bold py-2 px-3 shadow-sm">{MONTHS.map(m=><option key={m} value={m}>{m}</option>)}</select><select value={selectedWeek} onChange={e=>setSelectedWeek(e.target.value)} className="bg-brand-purple text-white border-none rounded-xl text-sm font-bold py-2 px-3 shadow-lg shadow-purple-200">{WEEKS.map(w=><option key={w} value={w}>{w}</option>)}</select></div></div>
+                    {/* Main Content */}
+                    <main className="flex-1 relative z-10 md:ml-72 p-4 pt-24 md:p-10 max-w-5xl mx-auto w-full">
+                        <div className="flex justify-between items-end mb-6">
+                            <div>
+                                <h1 className="text-3xl font-black text-slate-900 tracking-tight">{activeTab==='dashboard'?'排行榜':activeTab==='input'?'活動量':activeTab==='recruit'?'招募活動':activeTab==='meeting'?'每週會議':activeTab==='manager'?'管理後台':activeTab==='summary'?'個人月結':'全年趨勢'}</h1>
+                                <p className="text-slate-400 font-bold text-sm mt-1">{selectedMonth}, {selectedWeek}</p>
+                            </div>
+                            <div className="flex gap-2">
+                                <select value={selectedMonth} onChange={e=>setSelectedMonth(e.target.value)} className="bg-white border border-slate-200 rounded-xl text-sm font-bold py-2 px-3 shadow-sm focus:ring-2 focus:ring-brand-purple outline-none">
+                                    {MONTHS.map(m=><option key={m} value={m}>{m}</option>)}
+                                </select>
+                                <select value={selectedWeek} onChange={e=>setSelectedWeek(e.target.value)} className="bg-brand-purple text-white border-none rounded-xl text-sm font-bold py-2 px-3 shadow-lg shadow-purple-200 focus:ring-2 focus:ring-white outline-none">
+                                    {WEEKS.map(w=><option key={w} value={w}>{w}</option>)}
+                                </select>
+                            </div>
+                        </div>
                         {activeTab==='dashboard'&&renderDashboard()}
                         {activeTab==='input'&&renderInput()}
                         {activeTab==='recruit'&&renderRecruitment()}
                         {activeTab==='meeting'&&renderMeeting()}
+                        {activeTab==='summary'&&renderSummary()}
                         {activeTab==='yearly'&&renderYearly()}
                         {activeTab==='manager'&&renderManager()}
                     </main>
 
-                    {/* Mobile Nav (5 Items) */}
-                    <div className="md:hidden fixed bottom-6 inset-x-6 z-50 bg-slate-900/90 backdrop-blur-xl text-white rounded-3xl p-2 shadow-2xl flex justify-around items-center">
+                    {/* Mobile Nav */}
+                    <div className="md:hidden fixed bottom-6 inset-x-6 z-50 bg-slate-900/95 backdrop-blur-xl text-white rounded-3xl p-2 shadow-2xl flex justify-around items-center border border-slate-700">
                         {[{id:'dashboard',icon:Trophy},{id:'input',icon:Activity},{id:'recruit',icon:UserPlus},{id:'meeting',icon:NotebookPen}].map(i=>(<button key={i.id} onClick={()=>setActiveTab(i.id)} className={`p-3 rounded-2xl transition-all ${activeTab===i.id?'bg-brand-purple shadow-lg scale-110 -translate-y-2':'text-slate-400'}`}><i.icon size={24}/></button>))}
                         <button onClick={()=>setIsMobileMenuOpen(true)} className={`p-3 rounded-2xl transition-all text-slate-400`}><Menu size={24}/></button>
                     </div>
